@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert UTF-8 Markdown or plain text to an Armenian MP3."""
+"""Convert text or a UTF-8 file to an Armenian, Russian or English MP3."""
 import argparse
 import datetime
 import fcntl
@@ -15,9 +15,10 @@ import tempfile
 import time
 from xml.sax.saxutils import escape
 
+from voices import LANGUAGES, select_voice, voices_for
+
 CONFIG = Path.home() / ".config/azure-tts/.env"
 MONTHLY = 500_000
-VOICE = "hy-AM-AnahitNeural"
 
 
 def log(message):
@@ -26,14 +27,15 @@ def log(message):
 
 def credentials():
     values = {}
-    for line in CONFIG.read_text(encoding="utf-8-sig").splitlines():
+    lines = CONFIG.read_text(encoding="utf-8-sig").splitlines() if CONFIG.exists() else []
+    for line in lines:
         name, _, value = line.strip().removeprefix("export ").partition("=")
         if name.strip() in ("SPEECH_KEY", "SPEECH_REGION"):
             values[name.strip()] = re.split(r"\s+#", value)[0].strip().strip("'\"")
-    key = values.get("SPEECH_KEY", "")
-    region = values.get("SPEECH_REGION", "")
+    key = os.getenv("SPEECH_KEY", values.get("SPEECH_KEY", ""))
+    region = os.getenv("SPEECH_REGION", values.get("SPEECH_REGION", ""))
     if not re.fullmatch(r"[!-~]+", key) or not re.fullmatch(r"[a-z0-9-]+", region):
-        raise RuntimeError("Check SPEECH_KEY and SPEECH_REGION in ~/.config/azure-tts/.env")
+        raise RuntimeError("Check SPEECH_KEY and SPEECH_REGION in the environment or ~/.config/azure-tts/.env")
     return key, region
 
 
@@ -77,9 +79,11 @@ def chunks(text, limit):
         yield part
 
 
-def ssml(part, speed):
+def ssml(part, speed, voice=None):
+    voice = voice or select_voice(part)
+    locale = voice.rsplit("-", 1)[0]
     return ('<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" '
-            f'xml:lang="hy-AM"><voice name="{VOICE}">'
+            f'xml:lang="{locale}"><voice name="{voice}">'
             f'<prosody rate="{speed:g}">{escape(part)}</prosody></voice></speak>')
 
 
@@ -138,7 +142,27 @@ def synthesize(body, auth, budget):
         time.sleep(delay)
 
 
+def plan(text, language="auto", voice=None, speed=1):
+    text = clean_text(text)
+    if not 0.5 <= speed <= 2:
+        raise ValueError("speed must be between 0.5 and 2")
+    if len(text) > MONTHLY:
+        raise ValueError("input exceeds the F0 monthly allowance")
+    selected = select_voice(text, language, voice)
+    parts = [ssml(p, speed, selected) for p in chunks(text, int(2400 * min(speed, 1)))]
+    estimate = sum(map(len, parts))
+    log(f"{selected} at {speed:g}x | {len(text):,} characters | {len(parts)} chunks | "
+        f"{estimate:,} including SSML")
+    if estimate > MONTHLY:
+        raise ValueError("request exceeds the local F0 budget")
+    return parts
+
+
 def convert(parts, output):
+    if output.exists():
+        raise ValueError("output exists, choose another path with -o")
+    if not shutil.which("ffmpeg"):
+        raise RuntimeError("FFmpeg with libmp3lame is required")
     auth = credentials()
     budget = Budget()
     budget.check(sum(map(len, parts)))
@@ -161,33 +185,33 @@ def convert(parts, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("input", type=Path)
-    parser.add_argument("-o", "--output", type=Path, help="default is INPUT with .mp3 extension")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("input", nargs="?", type=Path, help="UTF-8 .txt, .md or .markdown file")
+    mode.add_argument("-t", "--text", help="speak this text directly")
+    mode.add_argument("--list-voices", choices=LANGUAGES, metavar="LANG",
+                      help="list supported voices for en, hy or ru")
+    parser.add_argument("-l", "--language", choices=["auto", *LANGUAGES], default="auto")
+    parser.add_argument("-v", "--voice", help="voice name or full Azure identifier")
+    parser.add_argument("-o", "--output", type=Path, help="default: INPUT.mp3 or speech.mp3")
     parser.add_argument("-s", "--speed", type=float, default=1, help="speed multiplier (0.5 to 2, default 1)")
     parser.add_argument("--dry-run", action="store_true", help="preview without contacting Azure")
     args = parser.parse_args()
-    if not 0.5 <= args.speed <= 2:
-        parser.error("speed must be between 0.5 and 2")
-    output = args.output or args.input.with_suffix(".mp3")
+    if args.list_voices:
+        for index, (name, identifier) in enumerate(voices_for(args.list_voices).items()):
+            print(f"{name}  {identifier}" + (" (default)" if index == 0 else ""))
+        return
+    output = args.output or (args.input.with_suffix(".mp3") if args.input else Path("speech.mp3"))
     if output.suffix.lower() != ".mp3":
         parser.error("output must end in .mp3")
-    text = read_text(args.input)
-    if len(text) > MONTHLY:
-        parser.error("input exceeds the F0 monthly allowance")
-    parts = [ssml(p, args.speed) for p in chunks(text, int(2400 * min(args.speed, 1)))]
-    estimate = sum(map(len, parts))
-    log(f"{VOICE} at {args.speed:g}x | {len(text):,} characters | {len(parts)} chunks | "
-        f"{estimate:,} including SSML")
-    if estimate > MONTHLY:
-        parser.error("request exceeds the local F0 budget")
-    if args.dry_run:
-        log(f"Planned output {output}")
-        return
-    if output.exists():
-        parser.error("output exists, choose another path with -o")
-    if not shutil.which("ffmpeg"):
-        parser.error("FFmpeg with libmp3lame is required")
-    convert(parts, output)
+    try:
+        text = read_text(args.input) if args.input else args.text
+        parts = plan(text, args.language, args.voice, args.speed)
+        if args.dry_run:
+            log(f"Planned output {output}")
+        else:
+            convert(parts, output)
+    except ValueError as exc:
+        parser.error(str(exc))
 
 
 if __name__ == "__main__":

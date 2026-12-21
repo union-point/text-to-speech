@@ -16,6 +16,8 @@ class Tests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=directory.name))
+        os.environ.pop("SPEECH_KEY", None)
+        os.environ.pop("SPEECH_REGION", None)
         self.enterContext(patch("sys.stderr", io.StringIO()))
         config = self.root / ".env"
         config.write_text('SPEECH_KEY="dummy"\nSPEECH_REGION=test\n')
@@ -66,6 +68,51 @@ print("hello")
         source = source.with_suffix(".txt")
         source.write_text("\ufeff# **literal**\x00text")
         self.assertEqual(cli.read_text(source), "# **literal** text")
+
+    def test_auto_language_and_locale(self):
+        for text, voice in [
+            ("Hello!", "en-US-JennyNeural"),
+            ("123", "en-US-JennyNeural"),
+            ("Բարև, աշխարհ։", "hy-AM-AnahitNeural"),
+            ("Ёж и кот (cat)", "ru-RU-SvetlanaNeural"),
+        ]:
+            with self.subTest(text=text):
+                root = ElementTree.fromstring(cli.plan(text)[0])
+                self.assertEqual(root[0].get("name"), voice)
+                self.assertEqual(root.get("{http://www.w3.org/XML/1998/namespace}lang"),
+                                 voice[:5])
+
+    def test_detect_once_for_all_chunks(self):
+        parts = cli.plan("ա" * 2400 + "abc")
+        self.assertEqual(len(parts), 2)
+        for part in parts:
+            self.assertIn("hy-AM-AnahitNeural", part)
+
+    @patch.object(cli, "convert")
+    def test_direct_text_and_manual_selection(self, convert):
+        with patch("sys.argv", ["tts", "--text", "123 & <4", "-l", "ru", "-v", "dariya"]):
+            cli.main()
+        parts, path = convert.call_args.args
+        self.assertEqual(path, Path("speech.mp3"))
+        root = ElementTree.fromstring(parts[0])
+        self.assertEqual(root[0].get("name"), "ru-RU-DariyaNeural")
+        self.assertEqual(root[0][0].text, "123 & <4")
+        self.assertIn("en-US-GuyNeural", cli.plan("Hi", voice="en-US-GuyNeural")[0])
+
+    @patch.object(cli, "credentials")
+    def test_offline_commands(self, credentials):
+        with patch("sys.argv", ["tts", "--list-voices", "hy"]), patch("sys.stdout", io.StringIO()) as out:
+            cli.main()
+            self.assertIn("hy-AM-AnahitNeural (default)", out.getvalue())
+            self.assertIn("hy-AM-HaykNeural", out.getvalue())
+            self.assertNotIn("ru-RU", out.getvalue())
+        with patch("sys.argv", ["tts", "--text", "Hello", "--dry-run"]):
+            cli.main()
+        for args in [[], ["file.txt", "--text", "hi"], ["--text", " "],
+                     ["--text", "Hi", "-v", "Anahit"], ["-t", "Hi", "-v", '"<bad>']]:
+            with patch("sys.argv", ["tts", *args]), self.assertRaises((SystemExit, RuntimeError)):
+                cli.main()
+        credentials.assert_not_called()
 
     def test_budget(self):
         budget = cli.Budget()
