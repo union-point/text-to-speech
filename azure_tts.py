@@ -17,7 +17,8 @@ from xml.sax.saxutils import escape
 
 from voices import LANGUAGES, select_voice, voices_for
 
-CONFIG = Path.home() / ".config/azure-tts/.env"
+CONFIG = Path(__file__).resolve().with_name(".env")
+FALLBACK_CONFIG = Path.home() / ".config/azure-tts/.env"
 MONTHLY = 500_000
 
 
@@ -26,16 +27,26 @@ def log(message):
 
 
 def credentials():
+    for path, label in ((CONFIG, "project .env"), (FALLBACK_CONFIG, "~/.config/azure-tts/.env")):
+        try:
+            lines = path.read_text(encoding="utf-8-sig").splitlines()
+            break
+        except FileNotFoundError:
+            continue
+        except (OSError, UnicodeError):
+            raise RuntimeError(f"Could not read {label}. Check permissions and UTF-8 encoding.") from None
+    else:
+        raise RuntimeError("Set SPEECH_KEY and SPEECH_REGION in the project .env or ~/.config/azure-tts/.env.")
+
     values = {}
-    lines = CONFIG.read_text(encoding="utf-8-sig").splitlines() if CONFIG.exists() else []
     for line in lines:
         name, _, value = line.strip().removeprefix("export ").partition("=")
         if name.strip() in ("SPEECH_KEY", "SPEECH_REGION"):
             values[name.strip()] = re.split(r"\s+#", value)[0].strip().strip("'\"")
-    key = os.getenv("SPEECH_KEY", values.get("SPEECH_KEY", ""))
-    region = os.getenv("SPEECH_REGION", values.get("SPEECH_REGION", ""))
+    key = values.get("SPEECH_KEY", "")
+    region = values.get("SPEECH_REGION", "")
     if not re.fullmatch(r"[!-~]+", key) or not re.fullmatch(r"[a-z0-9-]+", region):
-        raise RuntimeError("Check SPEECH_KEY and SPEECH_REGION in the environment or ~/.config/azure-tts/.env")
+        raise RuntimeError(f"Check SPEECH_KEY and SPEECH_REGION in {label}.")
     return key, region
 
 

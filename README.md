@@ -1,86 +1,96 @@
-# text-to-speech
+# Azure Text to Speech
 
-Generate an MP3 from a file, a command-line string, or the local web editor.
-All three use the same Azure Speech and FFmpeg pipeline.
+Convert Armenian, Russian, or US English text to MP3 with Azure Speech. Use a UTF-8 file, pass text on the command line, or paste it into the local web editor.
 
-## Setup
+## Installation
 
-Use Python 3.11+ on Linux or macOS, FFmpeg with libmp3lame, and an Azure Speech
-resource. Install Pandoc 3 with Lua support for Markdown input. No pip packages
-or frontend build are required.
+Download or clone this repository, then run the examples from its root directory. Install these tools on Linux or macOS and make sure they are on your `PATH`:
 
-Set `SPEECH_KEY` and `SPEECH_REGION` in your environment or put these two lines
-in `~/.config/azure-tts/.env`, replacing the example values.
+- Python 3.11 or later
+- FFmpeg with the `libmp3lame` encoder
+- Pandoc 3 with Lua support, only for Markdown files
+
+The project uses Python’s standard library and serves the web editor directly from the checkout.
+
+## Azure configuration
+
+If you don’t already have a project `.env`, copy the template from the repository root.
+
+```sh
+cp .env.example .env
+chmod 600 .env
+```
+
+Open `.env` and fill in both values from your Azure Speech resource.
 
 ```dotenv
 SPEECH_KEY=your-speech-key
 SPEECH_REGION=your-resource-region
 ```
 
-Environment variables take precedence. Keep your key private. Generation sends
-the text to Azure. Voice listing and dry runs work offline without credentials.
+Both CLI modes and the web editor read `.env` beside `azure_tts.py`, regardless of the working directory. They use `~/.config/azure-tts/.env` only when the project file is absent. If the project file is incomplete or invalid, generation stops with an error. Shell environment variables are ignored for these two settings.
 
-## Command line
+Git ignores `.env`. Keep your key private. Generating audio sends your input text to Azure Speech.
+
+## Usage
+
+### Convert a file
 
 ```sh
-python3 azure_tts.py notes.md
-python3 azure_tts.py chapter.txt --output chapter-1.mp3 --speed 1.2
-python3 azure_tts.py --text "Բարև աշխարհ։"
-python3 azure_tts.py --text "Привет, мир!" --voice Dariya -o greeting.mp3
-python3 azure_tts.py --text "123" --language en --voice en-US-JennyNeural -o numbers.mp3
-python3 azure_tts.py --list-voices hy
-python3 azure_tts.py notes.md --dry-run
+python3 azure_tts.py notes.txt
+python3 azure_tts.py chapter.md --output chapter.mp3 --speed 1.2
 ```
 
-File input writes beside the source with the extension changed to `.mp3`.
-Direct text writes to `speech.mp3`. Use `-o` to choose a different path.
-Existing files are never overwritten. Speed ranges from 0.5 to 2 and defaults
-to 1. Use `--dry-run` to check the voice, chunk count and estimated request size.
+The first command saves `notes.mp3` beside `notes.txt`. Both `.md` and `.markdown` files are converted to plain text for narration.
 
-UTF-8 `.txt`, direct text and web input are plain text. For `.md` and
-`.markdown` files, Pandoc reads extended CommonMark. The narration keeps
-headings, link labels, image descriptions, code and table contents. It removes
-formatting, bullet markers and horizontal rules, and separates table cells
-with commas. Formulas and units are left to the selected voice to pronounce.
+### Speak text from the command line
 
-## Languages and voices
+```sh
+python3 azure_tts.py --text "Բարև աշխարհ։"
+python3 azure_tts.py --text "Привет, мир!" --language ru --voice Dariya -o greeting.mp3
+```
 
-| Language | Flag | Default voice |
-| --- | --- | --- |
-| Armenian | `-l hy` | Anahit |
-| Russian | `-l ru` | Svetlana |
-| English (US) | `-l en` | Jenny |
+Direct text saves to `speech.mp3` in the current directory by default.
 
-The default `--language auto` counts Armenian, Russian Cyrillic and English
-Latin letters across the whole input. One voice reads the entire document.
-Ties favor English, then Armenian, then Russian. Numbers alone default to
-English. Select a language manually for ambiguous or transliterated input.
-
-Use `--list-voices en`, `--list-voices hy` or `--list-voices ru` for the
-built-in catalog of supported [Azure voices](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/language-support?tabs=tts).
-Pass either the short name or the full identifier to `--voice`. The voice must
-match the selected or detected language. The catalog is stored in `voices.py`
-and does not query your region.
-
-## Web editor
+### Use the local web editor
 
 ```sh
 python3 web.py
 ```
 
-Open [the local editor](http://127.0.0.1:8000/). Use `--port 8080` to change
-the port. Type or paste text, optionally choose a language and voice, then
-click **Generate**. Playback starts automatically. If your browser blocks it,
-press **Play**. Use **Download MP3** to save the result before closing the tab.
+Open [the local editor](http://127.0.0.1:8000/), paste or type plain text, and click **Generate**. You can choose a language and voice before generating. Use **Play** if playback does not start automatically, and **Download MP3** to save the audio.
 
-The server listens on loopback only. It removes its temporary MP3 after
-sending it to the browser. Press Ctrl+C in the terminal to stop the server.
+The server listens only on your machine. To use a different port, run `python3 web.py --port 8080` and open [the editor on port 8080](http://127.0.0.1:8080/). Press Ctrl+C to stop the server.
 
-## Quota and tests
+## CLI options
 
-The local budget tracks up to 500,000 characters per UTC month, counting
-SSML and retries, under `~/.local/state/azure-tts` or `$XDG_STATE_HOME/azure-tts`.
-It cannot account for other machines or apps using the same Azure resource.
+With `python3 azure_tts.py`, choose one of `FILE`, `--text TEXT`, or `--list-voices LANG`.
 
-Run `python3 -m unittest` with Pandoc, FFmpeg and local sockets available.
-The tests mock Azure and use temporary directories for state and audio.
+| Argument or option | Description |
+| --- | --- |
+| `FILE` | Read a UTF-8 `.txt`, `.md`, or `.markdown` file. |
+| `-t TEXT`, `--text TEXT` | Speak plain text directly. |
+| `--list-voices LANG` | Show the built-in voices for `en`, `hy`, or `ru`. |
+| `-l LANG`, `--language LANG` | Use `auto` (default), `en` (English), `hy` (Armenian), or `ru` (Russian). |
+| `-v VOICE`, `--voice VOICE` | Use a short name or full Azure voice ID for the selected language. |
+| `-o PATH`, `--output PATH` | Save to a path ending in `.mp3`. |
+| `-s SPEED`, `--speed SPEED` | Set the speech speed from `0.5` to `2` (default `1`). |
+| `--dry-run` | Preview the voice, chunk count, estimated request size, and output path. |
+| `-h`, `--help` | Show command help. |
+
+Voice listing and dry runs work offline without Azure credentials.
+
+```sh
+python3 azure_tts.py --list-voices hy
+python3 azure_tts.py --text "Hello, world!" --dry-run
+```
+
+## Notes
+
+- Auto-detection picks one language and voice for the whole input. Enter the language explicitly for mixed-language or transliterated text. Input containing only digits or punctuation defaults to English.
+- If the output file already exists, choose a new path with `-o`. The parent directory must exist.
+- The project’s local budget counts up to 500,000 characters per UTC month, including SSML and retries. Check your Azure resource for total usage across machines and apps.
+
+## Tests
+
+Run `python3 -m unittest` with Pandoc, FFmpeg, and local sockets available. The tests mock Azure.

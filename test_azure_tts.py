@@ -15,13 +15,31 @@ class Tests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=directory.name))
-        os.environ.pop("SPEECH_KEY", None)
-        os.environ.pop("SPEECH_REGION", None)
+        self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=directory.name,
+                                     SPEECH_KEY="shell", SPEECH_REGION="shell-region"))
         self.enterContext(patch("sys.stderr", io.StringIO()))
         config = self.root / ".env"
         config.write_text('SPEECH_KEY="dummy"\nSPEECH_REGION=test\n')
         self.enterContext(patch.object(cli, "CONFIG", config))
+        self.enterContext(patch.object(cli, "FALLBACK_CONFIG", self.root / "fallback.env"))
+
+    def test_file_precedence_ignores_shell(self):
+        cli.FALLBACK_CONFIG.write_text("SPEECH_KEY=other\nSPEECH_REGION=westus\n")
+        self.assertEqual(cli.credentials(), ("dummy", "test"))
+        cli.CONFIG.unlink()
+        self.assertEqual(cli.credentials(), ("other", "westus"))
+        cli.FALLBACK_CONFIG.unlink()
+        with self.assertRaisesRegex(RuntimeError, "SPEECH_KEY and SPEECH_REGION"):
+            cli.credentials()
+
+    def test_invalid_project_file_never_uses_fallback(self):
+        cli.FALLBACK_CONFIG.write_text("SPEECH_KEY=other\nSPEECH_REGION=westus\n")
+        for content in [b"", b"SPEECH_KEY=local", b"SPEECH_REGION=eastus",
+                        b"SPEECH_KEY=local\nSPEECH_REGION=bad region", b"\xff"]:
+            with self.subTest(content=content):
+                cli.CONFIG.write_bytes(content)
+                with self.assertRaisesRegex(RuntimeError, r"project \.env"):
+                    cli.credentials()
 
     def test_markdown_and_ssml(self):
         source = self.root / "input.md"
