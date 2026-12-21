@@ -1,0 +1,74 @@
+import io
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch, Mock
+from xml.etree import ElementTree
+
+import azure_tts as cli
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=directory.name))
+        self.enterContext(patch("sys.stderr", io.StringIO()))
+        config = self.root / ".env"
+        config.write_text('SPEECH_KEY="dummy"\nSPEECH_REGION=test\n')
+        self.enterContext(patch.object(cli, "CONFIG", config))
+
+    def test_markdown_and_ssml(self):
+        source = self.root / "input.md"
+        source.write_text("# **Բարև** & [այո](https://example.org)։")
+        text = cli.read_text(source)
+        self.assertEqual(text, "Բարև & այո։")
+        root = ElementTree.fromstring(cli.ssml(text, 1.25))
+        self.assertEqual(root[0][0].text, text)
+        self.assertEqual(root[0][0].get("rate"), "1.25")
+
+    def test_budget(self):
+        budget = cli.Budget()
+        with patch("time.sleep") as sleep:
+            budget.check(cli.MONTHLY - 1, True)
+            budget.check(1, True)
+            sleep.assert_called_once()
+            with self.assertRaises(RuntimeError):
+                cli.Budget().check(1)
+
+    @patch("time.sleep")
+    @patch("http.client.HTTPSConnection")
+    def test_join_retry_and_overwrite(self, connection, sleep):
+        source = self.root / "book.txt"
+        source.write_text("ա" * 4801)
+        output = source.with_suffix(".mp3")
+        ok = Mock(status=200)
+        ok.read.return_value = bytes(48000)
+        busy = Mock(status=429)
+        busy.getheader.return_value = "7"
+        connection.return_value.getresponse.side_effect = [busy, ok, ok, ok]
+        with patch("sys.argv", ["azure-tts", str(source)]):
+            cli.main()
+            with self.assertRaises(SystemExit):
+                cli.main()
+        sleep.assert_any_call(7)
+        self.assertEqual(connection.return_value.request.call_count, 4)
+        pcm = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(output),
+                                       "-f", "s16le", "-"])
+        self.assertEqual(len(pcm), 3 * 48000)
+
+    @patch("http.client.HTTPSConnection")
+    def test_failure_cleanup(self, connection):
+        connection.return_value.getresponse.side_effect = OSError("dummy")
+        output = self.root / "failed.mp3"
+        with self.assertRaisesRegex(RuntimeError, "connection failed") as error:
+            cli.convert(["test"], output)
+        self.assertNotIn("dummy", str(error.exception))
+        self.assertFalse(output.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
