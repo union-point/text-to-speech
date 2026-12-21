@@ -40,14 +40,21 @@ def credentials():
 def read_text(path):
     text = path.read_text(encoding="utf-8-sig")
     if path.suffix.lower() in (".md", ".markdown"):
+        if not shutil.which("pandoc"):
+            raise RuntimeError("Pandoc is required for Markdown files.")
         result = subprocess.run(
-            ["pandoc", "--from=markdown", "--to=plain", "--wrap=none"],
+            ["pandoc", "--from=commonmark_x", "--to=plain", "--wrap=none",
+             "--lua-filter", str(Path(__file__).with_name("narration.lua"))],
             input=text, capture_output=True, encoding="utf-8")
         if result.returncode:
             raise RuntimeError("Pandoc could not convert the Markdown.")
         text = result.stdout
     elif path.suffix.lower() != ".txt":
         raise RuntimeError("Expected a .md, .markdown or .txt file.")
+    return clean_text(text)
+
+
+def clean_text(text):
     text = re.sub(r"[\x00-\x08\x0b-\x0c\x0e-\x1f\ufffe\uffff]", " ", text).strip()
     if not text:
         raise RuntimeError("No text to speak.")

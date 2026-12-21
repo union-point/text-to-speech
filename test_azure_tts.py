@@ -30,6 +30,43 @@ class Tests(unittest.TestCase):
         self.assertEqual(root[0][0].text, text)
         self.assertEqual(root[0][0].get("rate"), "1.25")
 
+    def test_general_markdown(self):
+        source = self.root / "guide.MARKDOWN"
+        source.write_text("""---
+title: metadata
+---
+# **Plan**
+- [First](https://example.org)
+  - `nested`
+- ![Gray fox](fox.jpg)
+
+> Привет
+
+| City | Area | Detail |
+| ---- | ---- | ------ |
+| Երևան | 12 m² | A + B = C |
+
+---
+
+```python
+print("hello")
+```
+""")
+        self.assertEqual(cli.read_text(source).split(), [
+            "Plan", "First", "nested", "Gray", "fox", "Привет",
+            "City,", "Area,", "Detail", "Երևան,", "12", "m²,", "A", "+", "B", "=", "C",
+            'print("hello")',
+        ])
+
+    def test_empty_markdown_and_literal_text(self):
+        source = self.root / "empty.md"
+        source.write_text("***\n")
+        with self.assertRaisesRegex(RuntimeError, "No text"):
+            cli.read_text(source)
+        source = source.with_suffix(".txt")
+        source.write_text("\ufeff# **literal**\x00text")
+        self.assertEqual(cli.read_text(source), "# **literal** text")
+
     def test_budget(self):
         budget = cli.Budget()
         with patch("time.sleep") as sleep:
